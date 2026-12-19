@@ -677,6 +677,12 @@ body #meter{pointer-events:auto;cursor:pointer}
 #graphics [aria-pressed=true]{background:#15555a;color:#ffdf84;box-shadow:inset 0 -3px #efaf40}
 #graphics small{display:block;line-height:1.5;color:#70503a}
 
+#cabStats{display:none}
+body.inCab #cabStats{order:99;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:3px 14px;margin-left:auto;background:#103e42ed;color:#fff2d2;border:2px solid #194047;border-radius:6px;box-shadow:0 2px #12283288;padding:6px 10px;font-size:13px;font-variant-numeric:tabular-nums}
+#cabStats span{white-space:nowrap}
+#cabStats b{color:#ffda72;margin-left:3px}
+@media(pointer:coarse),(max-width:700px){body.inCab #cabStats{font-size:11px;gap:3px 9px;padding:5px 7px}}
+
 #lesson{position:fixed;top:139px;left:50%;transform:translateX(-50%);width:min(375px,94vw);background:#fff1cf;color:#123b40;border:3px solid #123b40;border-radius:9px;box-shadow:0 4px #17363760;padding:9px 12px;z-index:5;pointer-events:none;text-align:left}
 #lesson>div:first-child{display:flex;gap:9px;align-items:center}
 #lessonStep{background:#14585c;color:#fff3d5;padding:4px 7px;border-radius:4px;font-size:12px;white-space:nowrap}
@@ -711,7 +717,7 @@ body[data-lesson="4"] #lessonStep{background:#287044}
 <button id="clue" hidden></button><button id="next" class="green" hidden></button>
 <button id="job" hidden><canvas id="mini" width="210" height="50"></canvas><small id="jobText"></small></button>
 <canvas id="markers"></canvas><button id="restartMenu">초기화</button>
-<section id="navigation"><button id="perspective">3인칭 · V</button><button id="board" hidden></button><button id="trade" class="green" hidden></button><span id="compass"></span></section>
+<section id="navigation"><button id="perspective">3인칭 · V</button><button id="board" hidden></button><button id="trade" class="green" hidden></button><span id="compass"></span><div id="cabStats"><span>보유금 <b id="cabMoney"></b></span><span>누적 굴착 <b id="cabDug"></b></span></div></section>
 <section id="pad"><button data-dir="KeyW">▲</button><button data-dir="KeyA">◀</button><button data-dir="KeyS">▼</button><button data-dir="KeyD">▶</button></section>
 
 <section id="operator" hidden><button id="operate"></button><div><button data-dir="KeyQ">Q ↶</button><button data-dir="KeyR">R ↷</button><button data-dir="KeyI">I 올림</button><button data-dir="KeyK">K 내림</button><button data-dir="KeyJ">J 접기</button><button data-dir="KeyL">L 펴기</button></div></section>
@@ -3045,6 +3051,8 @@ $('meter').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();openPileMenu()}}
 function resetGame(){choosePile(()=>modal.close())}
 function updateZone(){
  const remaining=grams(),percent=100*remaining/TOTAL
+ $('cabMoney').textContent=cash(state.money)
+ $('cabDug').textContent=wt(TOTAL-remaining)
  $('left').textContent=wt(remaining)
  $('left').parentElement.dataset.percent=percent===100||percent===0?percent+'%':percent<.01?'<0.01%':percent.toFixed(2)+'%'
  $('fill').style.width=percent+'%'
@@ -5983,19 +5991,33 @@ window.addEventListener('keydown',e=>{
  if(!siting||e.target===$('siteDest')||placingPort||e.ctrlKey||e.metaKey||e.altKey||e.code!=='KeyR')return
  e.preventDefault();if(!e.repeat)rotateSite(e.shiftKey?-1:1)
 })
+function initialSite(){
+ // Start just outside the actual south edge, then try the other sides.
+ const margin=placingPort?10:29
+ for(const [dx,dz] of [[0,1],[1,0],[0,-1],[-1,0]]){
+  let r=M-2
+  while(r>0&&!sand.top[(M+dz*r)*N+M+dx*r])r--
+  for(let d=r+margin;d<=202;d+=5){
+   const p=[dx*d,dz*d]
+   if(clearSite(p))return p
+  }
+ }
+ for(let z=180;z>=-180;z-=12)for(let x=-180;x<=180;x+=12)if(clearSite([x,z]))return [x,z]
+ return [0,180]
+}
 function beginSiting(port=false,owner=port?null:state.station){
  if(!port&&state.mesh<4||state.won||siting)return
  movingGear=owner
  if(movingMiner()){
   rimChoices=rimSites().filter(({k})=>!state.lanes.some(l=>l!==owner&&dist2(l.anchor,k)<100))
-  if(!rimChoices.some(p=>p.k===owner.anchor))rimChoices.push({k:owner.anchor})
+  // An old buried anchor remains available for rotation only, never for snapping.
   manualYaw=Number.isFinite(owner.yaw)
  }
  placingPort=port;siteAngle=movingMiner()?minerYaw(owner):port?0:owner?.angle||0
  clearTimeout(timer);$('toast').hidden=true
  modal.close();clearKeys();siteCamera={view,az,el,zoom,heading,orbit}
  building=true
- siting=(movingMiner()?minerPoint(owner.anchor):movingGear?.pos.slice())||[[0,129],[55,127],[133,0],[0,-128],[-132,0]].find(clearSite)||[0,129]
+ siting=(movingMiner()?minerPoint(owner.anchor):movingGear?.pos.slice())||initialSite()
  document.body.classList.add('building')
  tray.hidden=false
  tray.innerHTML='<div><strong id="siteHelp"></strong><button id="siteOK" class="green">설치 확정</button><button id="siteNo">취소</button></div>'
@@ -6014,8 +6036,8 @@ function previewSite(e){
  }
  if(movingMiner()){
   let best=Infinity
-  moveCell=null
-  for(const {k} of rimChoices){
+  moveCell=!e&&gapTo(siting,minerPoint(movingGear.anchor))<.01?movingGear.anchor:null
+  if(moveCell===null)for(const {k} of rimChoices){
    const d=e?gapTo(screenCell(k),[e.clientX,e.clientY]):gapTo(minerPoint(k),siting)
    if(d<best){best=d;moveCell=k}
   }
@@ -6427,8 +6449,10 @@ function drawMoveGuide(c){
  }
  if(movingMiner()){
   c.fillStyle='#66f6bd';c.strokeStyle='#163a41';c.lineWidth=1.5
+  const dot=rimDotGrid()
   for(const {k} of rimChoices){
    const [x,y]=screenCell(k)
+   if(!dot(x,y))continue
    c.beginPath();c.arc(x,y,3,0,2*Math.PI);c.fill();c.stroke()
   }
  }
@@ -7797,16 +7821,27 @@ function openBuild(){
  ui()
 }
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&building)closeBuild()})
+// Snap to every exposed column, including cutouts and separate dumped heaps.
 function rimSites(){
- const result=[]
- for(let i=0;i<72;i++){
-  const a=i*Math.PI/36
-  for(let r=104;r>0;r--){
-   const k=(M+Math.round(r*Math.sin(a)))*N+M+Math.round(r*Math.cos(a))
-   if(sand.top[k]){result.push({k,point:screenCell(k),kind:'rim'});break}
+ const result=[],top=sand.top
+ for(let z=2;z<N-2;z++){
+  const end=z*N+N-2
+  for(let k=z*N+2;k<end;k++){
+   if(!top[k]||(top[k-1]&&top[k+1]&&top[k-N]&&top[k+N]))continue
+   result.push({k,point:screenCell(k),kind:'rim'})
   }
  }
  return result
+}
+// Keep the full contour for picking but space out its visible guide dots.
+function rimDotGrid(){
+ const cells=new Set()
+ return (x,y)=>{
+  if(x<0||y<0||x>innerWidth||y>innerHeight)return false
+  const key=Math.floor(x/13)+65536*Math.floor(y/13)
+  if(cells.has(key))return false
+  cells.add(key);return true
+ }
 }
 function sites(id){
  if(hubPart(id))return hubSites()
@@ -7827,8 +7862,7 @@ function sites(id){
  }
  return id>=5?options.concat(rimSites()):options
 }
-function dropSite(id,x,y){
- const options=sites(id)
+function dropSite(id,x,y,options=sites(id)){
  let best=null,dist=Infinity
  for(const o of options){
   let d=Math.hypot(o.point[0]-x,o.point[1]-y)
@@ -7877,9 +7911,11 @@ function drawSites(c){
  if(!building||!dragPart)return
  const {x,y,id}=dragPart
  c.save();c.textAlign='center';c.font='bold 12px sans-serif'
- const dest=dropSite(id,x,y)
- for(const o of sites(id)){
+ const options=sites(id),dot=rimDotGrid()
+ const dest=dropSite(id,x,y,options)
+ for(const o of options){
   const [u,v]=o.point,small=o.kind==='rim'
+  if(small&&!dot(u,v))continue
   c.fillStyle=small?'#fff6ca':o.kind==='junction'?'#ff99da':o.kind==='dig'?'#ffce48':o.kind==='sale'?'#77ffa6':'#70dcff'
   c.strokeStyle=ink;c.lineWidth=2;c.beginPath();c.arc(u,v,small?4:14,0,Math.PI*2);c.fill();c.stroke()
   if(!small){c.fillStyle=ink;c.fillText(o.kind==='hub'?(id===11?'합':'분'):o.kind==='midmesh'?'체':o.kind==='sensor'?'탐':o.kind==='junction'?'합':o.kind==='sale'?'판':o.kind==='dig'?'파':'+',u,v+4)}
