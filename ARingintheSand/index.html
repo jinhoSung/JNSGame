@@ -671,6 +671,12 @@ body #meter{pointer-events:auto;cursor:pointer}
 #vacuumShop #upgradeVacuum{width:100%;background:#8edb78;min-height:42px}
 #vacuumShop #upgradeVacuum:disabled{background:#ebddc3;color:#604d41;opacity:1}
 
+#graphics{margin:14px 0}
+#graphics div{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:6px 0 10px}
+#graphics button{margin:0;min-height:42px;padding:6px 0;font-size:14px}
+#graphics [aria-pressed=true]{background:#15555a;color:#ffdf84;box-shadow:inset 0 -3px #efaf40}
+#graphics small{display:block;line-height:1.5;color:#70503a}
+
 #lesson{position:fixed;top:139px;left:50%;transform:translateX(-50%);width:min(375px,94vw);background:#fff1cf;color:#123b40;border:3px solid #123b40;border-radius:9px;box-shadow:0 4px #17363760;padding:9px 12px;z-index:5;pointer-events:none;text-align:left}
 #lesson>div:first-child{display:flex;gap:9px;align-items:center}
 #lessonStep{background:#14585c;color:#fff3d5;padding:4px 7px;border-radius:4px;font-size:12px;white-space:nowrap}
@@ -935,7 +941,7 @@ const shader=(type,src)=>{
  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s))
  return s
 }
-let program,buffer
+let program,buffer,detailUniform
 if(gl){
  program=gl.createProgram()
  gl.attachShader(program,shader(gl.VERTEX_SHADER,`
@@ -963,6 +969,7 @@ if(gl){
  }`))
  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`
  precision highp float;
+ uniform int detailLevel;
  in vec3 base,rock;
  out vec4 color;
  float grain(vec3 n){n=fract(n*.1031);n+=dot(n,n.yzx+33.33);return fract((n.x+n.y)*n.z);}
@@ -977,6 +984,9 @@ if(gl){
  void main(){
   float a=grain(floor(rock*42.)),b=grain(floor(rock*9.)),c=grain(floor(rock*2.));
   float light=base.r;
+  if(detailLevel==0){
+   color=vec4(base*(1.+.11*(b-.5)+.065*(c-.5)),1.);return;
+  }
   float patchTone=sin(rock.x*.34+rock.z*.16+sin(rock.y*.94))*.45+sin(rock.y*.75+rock.z*.46)*.22;
   float band=light+.041*patchTone+.015*(b-.5);
   vec3 clay=vec3(.78,.455,.238);
@@ -987,6 +997,9 @@ if(gl){
   pigment=mix(pigment,wheat,smoothstep(.922,.966,band));
   pigment=mix(pigment,honey,smoothstep(1.076,1.112,band));
   pigment=mix(pigment,base,.22);
+  if(detailLevel==1){
+   color=vec4(pigment*(1.+.09*(a-.5)+.11*(b-.5)+.056*(c-.5)),1.);return;
+  }
   vec2 screen=mat2(.866,-.5,.5,.866)*gl_FragCoord.xy/4.6;
   float stipple=1.-smoothstep(.12,.3,length(fract(screen)-.5));
   pigment=mix(pigment,vec3(.51,.21,.098),stipple*(.18-.14*smoothstep(.76,1.,band)));
@@ -1002,7 +1015,7 @@ if(gl){
   float fine=(a-.5)*(.04+.115*closeUp)+(b-.5)*.11+(c-.5)*.056;
   color=vec4(pigment*(1.+fine+.017*patchTone+textureLight),1.);
  }`))
- gl.linkProgram(program);gl.useProgram(program)
+ gl.linkProgram(program);gl.useProgram(program);detailUniform=gl.getUniformLocation(program,'detailLevel')
  buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer)
  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,4,gl.FLOAT,false,0,0)
  gl.enable(gl.DEPTH_TEST)
@@ -1057,6 +1070,7 @@ function draw(cameraOnly=false){
   gl.viewport(0,0,field.width,field.height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
   if(visible){
    if(!cameraOnly||dirty||!tessellation)skinMesh()
+   gl.uniform1i(detailUniform,typeof quality==='number'?quality:2)
    gl.uniform4f(gl.getUniformLocation(program,'camera'),ca,sa,ce,se)
    gl.uniform4f(gl.getUniformLocation(program,'eye'),eye[0],eye[1],eye[2],view)
    gl.uniform4f(gl.getUniformLocation(program,'angles'),Math.cos(heading),Math.sin(heading),Math.cos(pitch),Math.sin(pitch))
@@ -1110,7 +1124,7 @@ function pick(x,y,nearest=false){
 
 const project=(x,y,z)=>view?perspective(x,y,z):[cx+(x*ca-z*sa)*unit,cy+((x*sa+z*ca)*se-y*ce)*unit,(x*sa+z*ca)*ce+y*se]
 function resize(){
- ratio=Math.min(1.5,devicePixelRatio)
+ ratio=typeof sceneRatio==="function"?sceneRatio():Math.min(1.5,devicePixelRatio)
  field.width=$('grains').width=Math.round(innerWidth*ratio);field.height=$('grains').height=Math.round(innerHeight*ratio)
  W=bg.width=480;H=bg.height=Math.round(480*innerHeight/innerWidth)
  if(H>380){H=380;W=bg.width=Math.round(H*innerWidth/innerHeight);bg.height=H}
@@ -1360,7 +1374,7 @@ const yardSound=(()=>{
   loop('cart-loop',moving&&s.trip&&!usingTruck()&&!s.dozing&&activeCart()>=3?.7:0,.83+speed*.17)
   loop('truck-loop',run&&s.riding?.32:0,.87+speed*.34)
   loop('excavator-loop',run&&(s.digging||s.dozing)?.31:0,(s.dozing?.78:.94)+speed*.17)
-  loop('blade-loop',run&&vacuumHold!==null?.56:moving&&s.dozing&&s.dozer.down&&now<bladeUntil?.85:0)
+  loop('blade-loop',run&&(vacuumHold!==null||pumpOn)?.56:moving&&s.dozing&&s.dozer.down&&now<bladeUntil?.85:0)
   loop('belt-loop',belt*.61)
   loop('sieve-loop',Math.max(.48*sieve,modal.open&&now<sieveUntil?.76:0))
  }
@@ -1444,6 +1458,7 @@ let unloading=null
 function dumpTruck(amount,finish){
  if(unloading)return true
  if(!state.riding||!motorCart()||!amount)return false
+ if(pumpOn){pumpOn=false;ui()}
  clearKeys()
  const s=state,job=unloading={angle:0,flow:0,amount,ratio:amount/personalLoad(),s}
  walkUI();draw(true)
@@ -1905,7 +1920,7 @@ function cabin(cube,quad,arm,hoe,load){
 // All positions below use yard coordinates. The bed test is in truck space.
 const inCab=()=>view===2&&(state.digging||state.dozing||state.riding)
 const truckScale=()=>.82+.135*(state.cart-6)
-const hoeScale=()=>.92+(state.level-7)*.18
+const hoeScale=()=>state.loader?1.2:.92+(state.level-7)*.18
 const truckAngle=()=>state.truckYaw??Math.PI-.32
 const baseAngle=()=>state.hoeYaw??-1.98
 const boomAngle=()=>baseAngle()+(state.slew||0)
@@ -1963,7 +1978,7 @@ function bedCenter(){
  return motorCart()?[state.park[0]-r*Math.cos(a),state.park[1]-r*Math.sin(a)]:state.binSpot||state.walker
 }
 function bucketPose(){
- const s=state,m=hoeScale(),a=boomAngle(),r=s.reachArm,z=-1.65*m
+ const s=state,m=hoeScale(),a=boomAngle(),r=s.loader?11*m:s.reachArm,z=s.loader?0:-1.65*m
  const axes=hoeAxes(a)
  const lowest=m*(2.7-Math.sqrt(Math.max(0,23**2-(r/m-1)**2)))
  const commanded=s.bucket.g?(s.carryHeight??s.armHeight):s.armHeight
@@ -1992,7 +2007,7 @@ function bucketPose(){
  let h=Math.abs(x)<M&&Math.abs(b)<M?surfaceLevel(k):0
  // Test the cutting edge too, without moving the dump point or extending the arm.
  if(!s.bucket.g&&!aligned&&(!h||y-h>=3.3||h-y>=1.5)){
-  const ca=Math.cos(a),sa=Math.sin(a),range=Math.ceil(3.6*m+1)
+  const ca=Math.cos(a),sa=Math.sin(a),range=Math.ceil((s.loader?5.2:3.6)*m+1)
   let best=Infinity
   for(let j=-range;j<=range;j++)for(let i=-range;i<=range;i++){
    const u=Math.round(x)+i,v=Math.round(b)+j
@@ -2001,7 +2016,7 @@ function bucketPose(){
    if(!sand.top[cell])continue
    const dx=u-x,dz=v-b,d=dx*dx+dz*dz
    const forward=dx*ca+dz*sa,side=dz*ca-dx*sa
-   if(d>=best||forward>m+.5||forward< -3.12*m-.5||Math.abs(side)>1.7*m+.5)continue
+   if(d>=best||forward>(s.loader?2.4:1)*m+.5||forward< -(s.loader?2.5:3.12)*m-.5||Math.abs(side)>(s.loader?4.5:1.7)*m+.5)continue
    const height=surfaceLevel(cell)
    if(y-height>=3.3||height-y>=1.5)continue
    best=d;k=cell;h=height
@@ -2023,6 +2038,7 @@ function boomMessage(p){
   if(p.port)return (portHeld(p.port)?'Space 보관 · P 직송 설정':'Space 투입구 → '+lineDest(p.port.line))
   if(p.canDump)return roomToDig()?'Space 하역':'적재함 가득 참'
   if(p.aligned)return 'I로 버킷 올리기'
+  if(s.loader)return 'Space 바닥에 붓기 · 적재함에 접근'
   const tip=[p.x,p.z]
   let target=bedCenter(),best=gapTo(tip,target),label=''
   for(const o of ports()){
@@ -2041,6 +2057,7 @@ function boomMessage(p){
  if(s.jack)return '차체 들림 '+Math.round(s.jack*180/Math.PI)+'° · I 내려놓기'
  if(p.canDig)return 'Space 모래 뜨기'
  if(p.aligned)return 'Q / R 모래 쪽으로 회전'
+ if(s.loader)return p.h?'K 버킷 내리기':'W/S 모래 접근'
  if(!p.h)return 'W/S 접근 · L 펴기'
  return p.h-p.base>=16*hoeScale()||p.y>p.h+3.3&&state.armHeight<=.2?'J 접기':'K로 버킷 내리기'
 }
@@ -2099,7 +2116,7 @@ function bucketAction(){
  }else{
   if(!p.canDig){toast(boomMessage(p));return}
   const i=p.k*HMAX+sand.top[p.k]-1
-  const g=excavate(i,gear[s.level][1],s.bucket,p.k)
+  const g=excavate(i,s.loader?1000000:gear[s.level][1],s.bucket,p.k)
   if(!g)return
   biteHeight=p.surface;s.clicks++;lastManual=p.k
   // Preserve the operator's set point. Automatic lift is only for this load.
@@ -2115,6 +2132,13 @@ function bucketAction(){
 }
 function servo(dt){
  const s=state
+ if(s.loader){
+  const lift=boomLift(),turn=boomSwing()
+  if(!lift&&!turn||cycle()<1)return false
+  if(turn)s.hoeYaw=baseAngle()+turn*dt*1.35
+  if(lift){s.armHeight=Math.max(.15,Math.min(13,(s.carryHeight??s.armHeight)+lift*dt*8));delete s.carryHeight}
+  schedule();return true
+ }
  const extend=keyAxis('KeyL','KeyJ'),lift=boomLift(),turn=boomSwing()
  if(!turn&&!extend&&!lift)return false
  if(cycle()<1)return false
@@ -2157,6 +2181,7 @@ function bucketUI(){
  const s=state,box=$('operator')
  box.hidden=!s.digging||building||s.won
  if(box.hidden)return
+ for(const b of box.querySelectorAll('[data-dir=KeyJ],[data-dir=KeyL]'))b.hidden=!!s.loader
  const p=bucketPose(),message=cycle()<1?(pouring?'쏟는 중':'퍼 올리는 중'):boomMessage(p)
  const label='버킷 '+wt(s.bucket.g)+'　·　'+(compactUI.matches?touchInstruction(message):message)
  if(box.firstChild.textContent!==label)box.firstChild.textContent=label
@@ -2713,8 +2738,10 @@ function drawMachines(){
  pose(counter,1,yardYaw);depotMesh(cube,quad);stationModel(pose,cube,quad);freightModel(pose,cube,quad,sandFace);minerModels(pose,cube,quad,sandFace,arm,wheel,shadow)
  const fraction=Math.min(1,motorCart()?truckFill()*(1-(unloading?unloading.flow*unloading.ratio:0)):personalLoad()/capacity())
  if(motorCart()&&!(view===2&&s.riding)){
-  const k=s.cart,body=[0x34aa94,0x458cbf,0x2687be,0xffae16,0xed6429][k-6]
+  const k=s.cart,body=pumpReady()?0x257b9c:sweeperReady()?0x198394:[0x34aa94,0x458cbf,0x2687be,0xffae16,0xed6429][k-6]
   pose(s.park,.82+.135*(k-6),s.truckYaw??Math.PI-.32)
+  if(pumpReady())pumpModel(cube,arm)
+  if(sweeperReady())drawSweeper(cube,arm,quad)
   if(!ground.y)shadow(9.2,4.8)
   cube(0,1.65,0,15,1,6,dark)
   for(const side of [-1,1]){
@@ -2723,6 +2750,7 @@ function drawMachines(){
    cube(-2.45,3.65,side*3.1,10.2,3,.4,body)
    cube(-2.45,5.2,side*3.1,10.6,.42,.6,gold)
    for(const x of [-6,-3,0,2])cube(x,3.65,side*3.35,.31,2.95,.24,body)
+   if(sweeperReady())cube(-2.45,3.52,side*3.53,9.95,.48,.12,0xff652b)
    bedAngle=0
    if(k>6)cube(6.4,5.5,side*3.6,.5,1.15,.55,dark)
    cube(7.62,3.35,side*2.05,.32,.66,1.38,white)
@@ -2779,10 +2807,10 @@ function drawMachines(){
     for(const f of [-1,1])arm(4.45,5.61,6.04,5.32,.61,0xffc387,f*1.46)
    }
   }else{
-  cube(5.17,3.05,0,4.72,2.2,6.2,k<9?white:body)
+  cube(5.17,3.05,0,4.72,2.2,6.2,k<9||sweeperReady()?white:body)
   cube(5.15,5.36,0,4.38,2.55,5.95,glass)
   for(const side of [-1,1])for(const x of [3,7.25])cube(x,5.37,side*2.89,.38,2.78,.38,white)
-  cube(5.16,6.8,0,4.95,.5,6.5,k<9?white:body)
+  cube(5.16,6.8,0,4.95,.5,6.5,k<9||sweeperReady()?white:body)
   cube(7.66,2.92,0,.27,1.1,2.3,dark);cube(7.6,2,0,.64,.58,6.5,steel)
   for(const side of [-1,1]){
    cube(4.75,3.55,side*3.14,1,.25,.18,dark)
@@ -2798,7 +2826,9 @@ function drawMachines(){
   if(s.riding)cube(5.12,7.4,0,1.2,.76,1.6,0xff7324)
   }
  }
- if(hasHoe()){
+ if(view===2&&s.riding&&pumpReady()){pose(s.park,truckScale(),truckAngle());pumpModel(cube,arm)}
+ if(hasHoe()&&s.loader)loaderModel(pose,cube,arm,wheel,shadow)
+ else if(hasHoe()){
   const color=[0x34bc98,0xffc829,0xffa51f,0xef6727][s.level-7]
   const yaw=s.hoeYaw??-1.98,m=.92+(s.level-7)*.18
   pose(s.hoe,m,yaw)
@@ -2901,10 +2931,11 @@ function drawMachines(){
  const campusFlag=gl.getUniformLocation(rigProgram,'campus')
  gl.uniform1i(campusFlag,1);gl.bindVertexArray(campusVAO)
  // Draw whole structures in the overview so near walls never split across the field.
- if(view)gl.drawArrays(gl.TRIANGLES,0,campusCount)
+ if(view&&quality!==0)gl.drawArrays(gl.TRIANGLES,0,campusCount)
  else for(let j=0;j<campusGroups.length;j++){
   const {x,z,hills,start}=campusGroups[j]
-  if(x*sa+z*ca>(hills?0:210)&&(hills||se<.65))continue
+  if(quality===0&&hills)continue
+  if(!view&&x*sa+z*ca>(hills?0:210)&&(hills||se<.65))continue
   const end=campusGroups[j+1]?.start??campusCount
   if(end>start)gl.drawArrays(gl.TRIANGLES,start,end-start)
  }
@@ -3024,6 +3055,8 @@ function fieldTip(){
  if(building||state.won||targetClue())return ''
  if(mode==='scan')return '금속 위를 훑어 보세요 · 진짜는 두 번 울려요'
  if(!sand.count)return '반지가 섞인 모래를 찾아 검사하세요'
+ if(state.riding&&pumpReady()&&!atShop())return 'Space 흡입 '+(pumpOn?'정지':'시작')+' · F 하차'
+ if(state.riding&&sweeperReady()&&!atShop())return 'Space 브러시 '+(state.brushDown?'올리기':'내리기')+' · F 하차'
  if(state.riding)return (atShop()&&cargo()?'E 판매':state.trip==='back'?'모래에서 5 m 이내로 귀환':'WASD 이동')+' · '+wt(personalLoad())+' / '+wt(capacity())+' · F 하차'
  if(state.digging&&ports().length)return '벨트 투입구 또는 적재함 위에서 Space · G 하차'
  if(!roomToDig())return loadHint()
@@ -3159,6 +3192,172 @@ function initVacuum(){
  window.addEventListener('blur',stopVacuum)
 }
 
+const sweeperPrice=3200000
+const sweeperReady=()=>state.cart>=7&&state.sweeper
+let sweepTravel=0
+function sweeperShop(){
+ const s=state,b=document.createElement('button')
+ b.id='sweeperBuy'
+ b.textContent='모래 수거차 · '+(s.cart<7?'소형 화물차부터 개조 가능':s.sweepOwned?s.sweeper?'일반 트럭으로 전환':'수거 장비 장착':cash(sweeperPrice)+' 개조')
+ b.disabled=s.cart<7||(!s.sweepOwned&&s.money<sweeperPrice)||!!unloading
+ b.onclick=()=>{
+  if(b.disabled)return
+  if(!s.sweepOwned){s.money-=sweeperPrice;s.sweepOwned=true}
+  s.pump=false;pumpOn=false;s.sweeper=!s.sweeper;s.brushDown=s.sweeper;sweepTravel=0
+  changed();save();modal.close();draw(true)
+  toast(s.sweeper?'수거차 장착 · 전진 시 수거 · Space로 브러시 조작':'일반 트럭으로 전환')
+ }
+ $('lineShop').before(b)
+ b.insertAdjacentHTML('afterend','<small>브러시를 내리고 전진하면 모래를 담습니다. 적재량은 현재 차량과 같습니다.</small>')
+}
+function toggleBrush(){
+ if(!state.riding||!sweeperReady()||unloading)return
+ state.brushDown=!state.brushDown;sweepTravel=0
+ changed();draw(true);toast(state.brushDown?'브러시 내림 · 전진 시 수거':'브러시 올림')
+}
+function sweepRoad(distance){
+ const s=state
+ if(!s.riding||!sweeperReady()||!s.brushDown||distance<=0||s.trip==='back'||unloading||s.won||s.lost)return
+ const room=capacity()-personalLoad()
+ if(room<=0)return
+ sweepTravel+=distance
+ if(sweepTravel<1)return
+ sweepTravel%=1
+ const a=truckAngle(),c=Math.cos(a),d=Math.sin(a),m=truckScale()
+ let collected=0
+ const limit=Math.min(room,[8000,15000,45000,100000][s.cart-7])
+ for(const side of [0,-3,3,-5,5]){
+  const x=Math.round(M+s.park[0]+m*(11*c-side*d)),z=Math.round(M+s.park[1]+m*(11*d+side*c))
+  const k=z*N+x
+  if(!sand.top[k])continue
+  collected+=excavate(k*HMAX+sand.top[k]-1,Math.min(limit-collected,Math.ceil(limit/3)),s.trip?s.unseen:s.raw,k)
+  if(collected>=limit)break
+ }
+ if(collected){
+  dirty=true;changed()
+  if(collected===room)toast('수거차 가득 참 · 선별기 또는 판매소로 이동')
+ }
+}
+function drawSweeper(cube,arm,quad){
+ const s=state,ink=0x283044,steel=0x8599a6,orange=0xff9529
+ const y=s.brushDown?1.36:2.96
+ const phase=s.brushPhase||0
+ for(const side of [-1,1]){
+  arm(7,2,11,y,.52,steel,side*2)
+  arm(7,3,10,y+.8,.25,ink,side*2)
+  cube(11,y,side*4.65,.85,.85,.4,ink)
+  cube(11,y+.95,side*4.55,1.95,.36,.32,orange,-.6)
+  cube(1.3,1.6,side*3.45,1.3,.62,1.3,steel)
+  const point=(i,r,h)=>[1.3+r*Math.cos(i),h+(s.brushDown?0:.8),side*(3.45+r*Math.sin(i))]
+  for(let i=0;i<16;i++){
+   const a=phase+i*Math.PI/8,b=a+.36
+   quad(point(a,.69,1.35),point(b,.69,1.35),point(b,1.65,.08),point(a,1.65,.08),i%2?0xb73c27:0xff6031,true)
+  }
+ }
+ cube(11,y+1.4,0,1.8,.35,9.5,orange)
+ cube(10.25,y+1,0,.3,1.1,9.4,ink)
+ cube(11,y,0,1.2,1.2,9.7,steel)
+ for(let i=0;i<16;i++){
+  const a=phase+i*Math.PI/8
+  cube(11+.85*Math.cos(a),y+.85*Math.sin(a),0,1.02,.52,8.98,i%2?0xffcf27:0xe29a19,a)
+ }
+ cube(5,7.25,0,1.7,.44,3,ink);cube(5,7.68,0,1.32,.55,2.65,orange)
+}
+const pumpReady=()=>state.cart>=7&&state.pump
+let pumpOn=false,pumpClock=0
+function heavyShop(loader){
+ const s=state,price=loader?4800000:6500000,key=loader?'loader':'pump',owned=key+'Owned'
+ const btn=document.createElement('button'),locked=loader?!hasHoe():s.cart<7
+ btn.id=key+'Buy'
+ const name=loader?'휠로더':'흡입 트럭'
+ btn.textContent=name+' · '+(locked?(loader?'초소형 굴착기부터':'소형 화물차부터'):s[key]?(loader?'굴착기로 복귀':'일반 트럭으로 복귀'):s[owned]?'장착':cash(price)+' 개조')
+ btn.disabled=locked||(!s[owned]&&s.money<price)||!!unloading||!!(loader&&s.bucket.g)
+ $('lineShop').before(btn)
+ btn.insertAdjacentHTML('afterend','<small>'+(loader?(s.bucket.g?'버킷을 비운 뒤 전환하세요':'전방 버킷 1톤 · Space로 퍼서 트럭이나 벨트 투입구에 하역'):'전방 호스 초당 최대 300 kg · 정차 중에도 흡입하고 직접 운송')+'</small>')
+ btn.onclick=()=>{
+  if(btn.disabled)return
+  if(!s[owned]){s.money-=price;s[owned]=true}
+  s[key]=!s[key]
+  if(loader){
+   s.slew=0;s.jack=0;s.armHeight=s.loader?.3:5;delete s.carryHeight
+  }else{s.sweeper=false;pumpOn=false}
+  modal.close();changed();save();draw(true)
+  toast(s[key]?name+' 장착 · '+(loader?'G 탑승 · Space 작업':'F 탑승 · Space 흡입 전환'):name+' 해제')
+ }
+}
+function togglePump(){
+ if(unloading||!state.riding||!pumpReady())return
+ if(!pumpOn&&state.trip==='back')return toast('모래에서 5 m 이내로 돌아오면 흡입할 수 있어요')
+ if(!pumpOn&&personalLoad()>=capacity())return toast('적재함 가득 참')
+ pumpOn=!pumpOn;pumpClock=0
+ changed();toast(pumpOn?'흡입 시작 · 전방 노즐을 모래에 대세요':'흡입 정지')
+}
+function pumpTick(dt){
+ if(!pumpOn)return
+ const s=state
+ if(!s.riding||!pumpReady()||s.lost||s.trip==='back'||unloading){pumpOn=false;return}
+ pumpClock+=dt
+ if(pumpClock<.1)return
+ pumpClock-=.1
+ const a=truckAngle(),c=Math.cos(a),d=Math.sin(a),m=truckScale()
+ let left=Math.min(30000,capacity()-personalLoad()),got=0
+ for(const r of [12,14,10,16])for(const side of [0,2,-2,4,-4]){
+  if(!left)break
+  const x=Math.round(M+s.park[0]+m*(r*c-side*d)),z=Math.round(M+s.park[1]+m*(r*d+side*c))
+  const k=z*N+x
+  if(!sand.top[k])continue
+  const n=excavate(k*HMAX+sand.top[k]-1,left,s.trip?s.unseen:s.raw,k)
+  left-=n;got+=n
+ }
+ if(personalLoad()>=capacity()){pumpOn=false;toast('흡입 트럭 가득 참');if(!got)changed()}
+ if(got){dirty=true;changed()}
+}
+function pumpModel(cube,arm){
+ const blue=0x257b9c,ink=0x253240
+ cube(2,6,0,1.3,2,5.4,blue)
+ for(const side of [-1,1]){
+  const z=side*3.48
+  arm(2,6,8,4,1.03,ink,z);arm(8,4,12,1,1.03,ink,z)
+  for(let i=0;i<7;i++)cube(2.4+i*.84,5.86-i*.28,z,.23,1.2,1.2,0x82b8bd,-.32)
+  arm(10,1.5,12,1,.55,blue,z)
+ }
+ cube(12,1,0,2.4,1.6,8.3,blue)
+ cube(13.2,.7,0,.21,.92,7.8,ink)
+ cube(13.32,.75,0,.11,.32,7.2,pumpOn?0x77ffd8:0xe8ae38)
+ cube(5,7.3,0,1,.6,3,pumpOn?0x73ffd4:0xffac14)
+}
+function loaderModel(pose,cube,arm,wheel,shadow){
+ const s=state,yellow=0xffb420,ink=0x29303b
+ pose(s.hoe,hoeScale(),baseAngle())
+ if(!(view===2&&s.digging)){
+  shadow(8,5)
+  cube(-1,2.65,0,12,2.3,6,yellow)
+  cube(-4.8,4,0,4.8,2.4,6.2,yellow)
+  cube(-7.25,4,0,.3,1.8,5,ink)
+  cube(-.1,6.17,0,4.5,4.6,5,0x6ebdd1)
+  cube(-.1,8.65,0,5.3,.6,5.8,yellow)
+  for(const side of [-1,1]){
+   for(const x of [-4.5,4])wheel(x,2.1,side*3.12,2.12,1.68,(s.track||0)*.75)
+   for(const x of [-2.28,2])cube(x,6.1,side*2.47,.32,4.7,.32,ink)
+   for(let j=0;j<4;j++)cube(-6+j*.76,4.25,side*3.15,.35,1.45,.14,ink)
+  }
+ }
+ const p=bucketPose(),t=cycle(),y=p.localY/hoeScale()+.5
+ const h=s.digging&&t<1?y+(biteHeight/hoeScale()+.5-y)*(1-t):y
+ for(const side of [-1,1]){
+  arm(1,4,9,h+1,.85,yellow,side*2.8)
+  arm(3,2,7,h+1.5,.44,0x90a4b5,side*2.75)
+ }
+ const angle=pourAngle(t)
+ function plate(x,v,z,w,l,d,col){
+  cube(9+x*Math.cos(angle)-v*Math.sin(angle),h+x*Math.sin(angle)+v*Math.cos(angle),z,w,l,d,col,angle)
+ }
+ plate(1.5,0,0,4.5,.47,9,ink);plate(-.5,1.3,0,.5,3,9,yellow)
+ for(const side of [-1,1])plate(1,1,side*4.35,3.5,2.2,.35,yellow)
+ for(let j=-4;j<=4;j++)plate(3.9,0,j,.85,.32,.55,0x8596a6)
+ if(s.bucket.g)plate(1.25,1,0,3,1.7,8,0xf3bb5c)
+ function pourAngle(t){return s.digging&&pouring&&t<1?-.85*Math.sin(t*Math.PI):s.bucket.g?.18:0}
+}
 function discovery(){
  const s=state,d=TOTAL-grams()
  $('dock').classList.toggle('compact',!s.zone&&d<60&&!s.trips)
@@ -3282,7 +3481,7 @@ function ui(){
  const s=state,h=s.hand.g,remaining=grams()
  updateStockCount();updateZone();transportUI();if(state.walker)walkUI()
  $('level').textContent='운반 '+carts[activeCart()][0]+' '+wt(personalLoad())+' / '+wt(capacity())
- $('name').textContent=vacuumEquipped()?'청소기 '+(vacuumTier()+1)+'단계 · '+vacuumSpec()[1]+' kg/s':'굴착 '+gear[activeTool()][0]+' · '+wt(gear[activeTool()][1])
+ $('name').textContent=s.digging&&s.loader?'휠로더 · 1 t':s.riding&&pumpReady()?'흡입 트럭 · '+(pumpOn?'흡입 중':'대기'):s.riding&&sweeperReady()?'수거차 · '+(s.brushDown?'전진 수거':'브러시 올림'):vacuumEquipped()?'청소기 '+(vacuumTier()+1)+'단계 · '+vacuumSpec()[1]+' kg/s':'굴착 '+gear[activeTool()][0]+' · '+wt(gear[activeTool()][1])
  $('power').textContent=carts[activeCart()][0]+' · 최대 '+wt(carts[activeCart()][1])
  $('wallet').textContent='₩ '+s.money.toLocaleString()
  $('drop').disabled=!h
@@ -3580,6 +3779,8 @@ function market(tab=0){
  const limited=tab===0&&next&&next[1]>carts[state.cart][1]
  const note=limited?'<p class="carryNote">현재 '+carts[state.cart][0]+'으로는 최대 '+wt(capacity())+'만 담습니다. '+carts.find(a=>a[1]>=next[1])[0]+'부터 한 번에 '+wt(next[1])+'을 담을 수 있어요.</p>':''
  show(head('장비 상점')+marketTabs(tab)+'<p>'+ ['한 번에 퍼내는 양이 늘어납니다.','적재량과 이동 속도가 늘어납니다.','한 번에 검사하는 양이 늘어납니다. 전동식은 한 번 누르면 표시된 용량만큼 회전합니다.','더 깊은 곳의 금속까지 탐지합니다.'][tab]+'</p>'+items.slice(0,Math.max(4,l+3)).map(([label,cap,cost],i)=>'<div class="row item">'+('<canvas class="partArt" width="92" height="76" data-art="'+i+'"></canvas>')+'<span>'+label+' · '+(tab===3?'범위 '+cap:wt(cap))+'</span><small>'+(l===i?'장착 중':l>i?'보유':cash(cost))+'</small></div>').join('')+note+(next?'<button class="green" id="buy" '+(state.money<next[2]?'disabled':'')+'>'+next[0]+' · '+(state.money<next[2]?cash(next[2]-state.money)+' 부족':cash(next[2])+' 구매')+'</button>':'<p>최고 단계</p>')+'<button id="lineShop">설비 관리 및 설치 →</button>')
+ if(tab===1)sweeperShop()
+ if(tab<2)heavyShop(tab===0)
  if(tab===0){vacuumShop();dozerShop()}
  if(tab<2){
   const tool=tab===0,limit=tool?6:5,key=tool?'footTool':'footCart'
@@ -4126,6 +4327,7 @@ function ride(hoe=false){
  if(state.jack)return toast("I로 차체를 내려주세요")
  const s=state
  if(modal.open||s.won||building)return
+ pumpOn=false
  const leaving=hoe?s.digging:s.riding
  const switching=!leaving&&(s.riding||s.digging)
  const target=hoe?s.hoe:s.park
@@ -4242,6 +4444,7 @@ function moveFrame(t){
  requestAnimationFrame(moveFrame)
  const elapsed=lastWalk?Math.max(0,(t-lastWalk)/1000):0;lastWalk=t
  if(unloading||document.hidden||modal.open||building||state.won){clearKeys();return}
+ pumpTick(Math.min(.2,elapsed))
  if(advanceMotion(elapsed)){
   if(view)cameraFrame()
   draw(true);walkUI()
@@ -4293,7 +4496,7 @@ function motionStep(dt){
  if(!stickDrive&&view===3&&!steer&&(x||z)&&walkBasis===null)walkBasis=heading
  if(turn&&!s.digging)releaseFollow()
  let dir=steer?-Math.PI/2-(s.dozing?s.dozer.yaw:s.digging?baseAngle():truckAngle()):view===3?(walkBasis??heading):view?heading:az
- const speed=s.dozing?(s.dozer.down?18:30):s.digging?22:s.riding?0.85*(90+(s.cart-6)*13):46+activeCart()*2
+ const speed=s.dozing?(s.dozer.down?18:30):s.digging?(s.loader?34:22):s.riding&&pumpOn?18:s.riding&&sweeperReady()&&s.brushDown?24:s.riding?0.85*(90+(s.cart-6)*13):46+activeCart()*2
  const len=Math.hypot(x,z)
  if(len){x/=len;z/=len}
  const wasMoving=pace!==0
@@ -4335,6 +4538,7 @@ function motionStep(dt){
    if(traveled)s.truckYaw=steer?truckAngle()+arc:yaw
    if(view===1&&arc)heading=driverHeading()
    const distance=traveled*Math.sign(pace)/truckScale()
+   if(sweeperReady()&&s.brushDown&&distance>0){s.brushPhase=((s.brushPhase||0)-distance*1.8)%(2*Math.PI);sweepRoad(distance)}
    s.roll=((s.roll||0)-distance/1.38)%(2*Math.PI)
    s.wheelDiff=((s.wheelDiff||0)+arc*3/1.38)%(2*Math.PI)
    s.frontRoll=((s.frontRoll??(s.roll+distance/1.38))-Math.sign(pace)*Math.hypot(distance,arc*(5+truckAxle()))/1.38)%(2*Math.PI)
@@ -4357,8 +4561,8 @@ function walkUI(){
  document.body.classList.toggle('cartPOV',view===2&&s.trip&&activeCart()>=3&&activeCart()<6&&!s.digging)
  document.body.classList.toggle('onFoot',view===2&&!s.dozing&&!s.digging&&!s.riding)
  document.body.classList.toggle('inCab',inCab())
- boardingButton('hoeBoard','굴착기','G',hasHoe()&&s.hoe,s.digging)
- boardingButton('board','차량','F',motorCart()&&s.park,s.riding)
+ boardingButton('hoeBoard',s.loader?'휠로더':'굴착기','G',hasHoe()&&s.hoe,s.digging)
+ boardingButton('board',pumpReady()?'흡입 트럭':'차량','F',motorCart()&&s.park,s.riding)
  boardingButton('dozerBoard','불도저','B',s.dozer?.pos,s.dozing)
  const trade=$('trade')
  trade.hidden=!atShop()||!cargo()||s.digging
@@ -4402,7 +4606,7 @@ function walkKey(e){
  if(e.code==='KeyG')ride(true)
  if(e.code==='KeyP'){const o=state.digging?bucketPose().port:nearPort();if(o)lineMenu(o)}
  if(e.code==='KeyE')route()
- if(e.code==='Space'){e.preventDefault();if(state.digging)return bucketAction();if(vacuumEquipped()&&mode==='dig')return startVacuum('space');dig(cx,view?innerHeight*.5:cy-unit*2,true)}
+ if(e.code==='Space'){e.preventDefault();if(state.riding&&pumpReady())return togglePump();if(state.riding&&sweeperReady())return toggleBrush();if(state.digging)return bucketAction();if(vacuumEquipped()&&mode==='dig')return startVacuum('space');dig(cx,view?innerHeight*.5:cy-unit*2,true)}
 }
 function initWalk(){
  setupWalk()
@@ -7740,8 +7944,8 @@ function mobileHUD(){
  text('perspective',views[view])
  $('stickMode').hidden=!!(s.riding||s.digging||s.dozing)
  const canTrade=!$('trade').hidden
- $('touchAction').hidden=s.digging||(s.riding&&!canTrade)
- const label=s.dozing?(s.dozer.down?'날 올리기':'날 내리기'):canTrade?$('trade').textContent.replace(/^[EP] /,'').split(/ · | \+/)[0]:mode==='scan'?'탐지':vacuumEquipped()?'흡입':'굴착'
+ $('touchAction').hidden=s.digging||(s.riding&&!canTrade&&!pumpReady()&&!sweeperReady())
+ const label=s.dozing?(s.dozer.down?'날 올리기':'날 내리기'):canTrade?$('trade').textContent.replace(/^[EP] /,'').split(/ · | \+/)[0]:s.riding&&pumpReady()?(pumpOn?'정지':'흡입'):s.riding&&sweeperReady()?(s.brushDown?'올리기':'내리기'):mode==='scan'?'탐지':vacuumEquipped()?'흡입':'굴착'
  text('touchAction',label)
  $('touchAction').classList.toggle('ready',canTrade)
  if(canTrade)text('trade',$('trade').textContent.replace(/^[EP] /,''))
@@ -7829,6 +8033,8 @@ function initTouch(){
  $('touchAction').onclick=()=>{
   if(state.dozing)toggleBlade()
   else if(!$('trade').hidden)$('trade').click()
+  else if(state.riding&&pumpReady())togglePump()
+  else if(state.riding&&sweeperReady())toggleBrush()
   else if(state.riding)ride()
   else if(mode==='scan')detect(cx,innerHeight*.5)
   else if(!vacuumEquipped())dig(cx,view?innerHeight*.5:cy-unit*2,true)
@@ -7916,6 +8122,38 @@ function showRecords(){
   $('moreLinks').append(b)
  }
 }
+const qualityModes=[
+ ['저사양','화면 해상도를 낮추고 모래 질감과 먼 배경을 간소화합니다.',.68,800000],
+ ['균형','모래의 명암을 살리고 가까운 입자 묘사를 줄입니다.',1,1600000],
+ ['고화질','기존 해상도와 세밀한 모래 질감을 유지합니다.',1.5,Infinity]
+]
+let quality=2
+try{
+ const saved=localStorage.getItem('yard.quality')
+ if(['0','1','2'].includes(saved))quality=Number(saved)
+}catch{}
+function sceneRatio(){
+ const [, ,scale,budget]=qualityModes[quality]
+ return Math.min(devicePixelRatio,scale,Math.sqrt(budget/(innerWidth*innerHeight)))
+}
+function qualityControls(){
+ const box=document.createElement('section')
+ box.id='graphics'
+ box.innerHTML='<b>그래픽 품질</b><div role="group" aria-label="그래픽 품질">'+qualityModes.map(([name],i)=>'<button data-quality="'+i+'">'+name+'</button>').join('')+'</div><small></small>'
+ $('scaleControls').after(box)
+ const buttons=box.querySelectorAll('button')
+ function refresh(){
+  buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===quality)))
+  box.querySelector('small').textContent=qualityModes[quality][1]
+ }
+ buttons.forEach((b,i)=>b.onclick=()=>{
+  if(i===quality)return
+  quality=i
+  try{localStorage.setItem('yard.quality',String(i))}catch{}
+  refresh();resize();draw()
+ })
+ refresh()
+}
 function moreControls(){
  const mobile=compactUI.matches
  show(head('설정')+'<section id="preferences"><button id="selectPile">모래량 선택 · 새 게임</button><div id="audioRow"><b>소리</b></div>'+(mobile?'<h3>보행 조이스틱</h3><div class="mobileGrid"><button id="strafe">회전 고정</button><button id="rotateStick">좌우 회전</button></div><p id="stickInfo"></p>':'')+'<div class="mobileGrid"><button id="guideHelp">도움말</button><button id="resetProgress">진행 초기화</button></div></section>')
@@ -7923,6 +8161,7 @@ function moreControls(){
  $('audioRow').append($('touchSound')||Object.assign(document.createElement('button'),{id:'touchSound',onclick:()=>yardSound.toggle()}))
  yardSound.musicControl()
  sizeControls()
+ qualityControls()
  $('audioRow').after(modal.querySelector('label:has([aria-label="배경음악 음량"])'),$('audioTest').parentElement)
  yardSound.effectsControl()
  $('guideHelp').onclick=()=>$(mobile?'touchHelp':'help').click()
