@@ -773,9 +773,21 @@ class FinePile{
   this.top=new Uint8Array(N*N)
   this.flags=new Uint8Array(N*N)
   this.queue=[]
+  this.minX=new Int16Array(N);this.maxX=new Int16Array(N)
+  this.revision=0
   this.reset()
  }
+ invalidateAll(){
+  this.minX.fill(0);this.maxX.fill(N-1);this.revision++
+ }
+ invalidate(c){
+  const z=Math.floor(c/N),x=c-z*N
+  if(x<this.minX[z])this.minX[z]=x
+  if(x>this.maxX[z])this.maxX[z]=x
+  this.revision++
+ }
  reset(target=FULL){
+  this.invalidateAll()
   const {cells,top}=this
   top.fill(0);cells.fill(0);this.flags.fill(0);this.queue=[]
   const fractions=[]
@@ -805,6 +817,7 @@ class FinePile{
   }
  }
  touch(c){
+  this.invalidate(c)
   this.wake(c)
   for(let j=0;j<8;j++)this.wake(c+dirs[j])
  }
@@ -839,7 +852,7 @@ class FinePile{
    for(const hit of hits){
     if(used===budget)break
     const idx=hit%67108864,col=Math.floor(idx/HMAX),prior=w[idx]||0,n=Math.min(budget-used,cellMass-prior)
-    if(prior+n<cellMass){w[idx]=prior+n;state.wearTotal+=n;used+=n;break}
+    if(prior+n<cellMass){this.invalidate(col);w[idx]=prior+n;state.wearTotal+=n;used+=n;break}
     if(this.markers?.has(idx)&&harvest)this.collect(idx,used)
     if(prior){delete w[idx];state.wearTotal-=prior}
     used+=n;cells[idx]=0;this.count--
@@ -902,6 +915,7 @@ class FinePile{
   return true
  }
  encode(){
+  if(this.savedRevision===this.revision)return this.savedPile
   // Save vertical solid runs, so mid-avalanche cavities survive reloading.
   const bytes=[]
   for(let c=0;c<this.top.length;c++){
@@ -914,9 +928,11 @@ class FinePile{
   }
   let str=''
   for(let i=0;i<bytes.length;i+=16384)str+=String.fromCharCode(...bytes.slice(i,i+16384))
-  return btoa(str)
+  this.savedPile=btoa(str);this.savedRevision=this.revision
+  return this.savedPile
  }
  decode(data,size=N){
+  this.invalidateAll()
   const bytes=atob(data)
   this.cells.fill(0);this.flags.fill(0);this.queue=[];this.top.fill(0)
   let id=0,i=0
@@ -1027,8 +1043,10 @@ if(gl){
  gl.enable(gl.DEPTH_TEST)
 }
 const stream=new Float32Array(FULL*4),indices=new Int32Array(FULL)
-let visible=0
+let lastScene=-100,visible=0,pickRevision=-1
 function surface(){
+ if(pickRevision===sand.revision)return
+ pickRevision=sand.revision
  const {top,cells}=sand
  visible=0
  for(let c=N+1;c<top.length-N-1;c++){
@@ -1052,7 +1070,7 @@ function surface(){
  }
 }
 function draw(cameraOnly=false){
- if(!cameraOnly||dirty)surface()
+ if(!gl)surface()
  if(gl){
   if(view)cameraFrame()
   ctx.setTransform(ratio,0,0,ratio,0,0)
@@ -1074,8 +1092,8 @@ function draw(cameraOnly=false){
  if(inCab())drawDepot(ctx,performance.now())
  if(gl){
   gl.viewport(0,0,field.width,field.height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
-  if(visible){
-   if(!cameraOnly||dirty||!tessellation)skinMesh()
+  skinMesh()
+  if(triangleCount){
    gl.uniform1i(detailUniform,typeof quality==='number'?quality:2)
    gl.uniform4f(gl.getUniformLocation(program,'camera'),ca,sa,ce,se)
    gl.uniform4f(gl.getUniformLocation(program,'eye'),eye[0],eye[1],eye[2],view)
@@ -1103,6 +1121,7 @@ function draw(cameraOnly=false){
 
 }
 function pick(x,y,nearest=false){
+ surface()
  let depth=-Infinity,id=-1,dist=Infinity,near=-1
  for(let j=0;j<visible;j++){
   const i=j*4
@@ -1559,23 +1578,46 @@ function settleSplit(){
 // space so the grain stays attached to the pile when the viewpoint changes.
 const skin=new Float32Array(N*N*4),triangles=new Uint32Array(N*N*6)
 let tessellation=null,triangleCount=0
+// Height and lighting depend on at most two neighbouring cells in each direction.
+const covered=new Uint8Array(N*N)
+let meshRevision=-1
 function skinMesh(){
- triangleCount=0
- for(let k=N+1;k<N*N-N-1;k++){
-  if(!sand.top[k]&&!sand.top[k+1]&&!sand.top[k+N]&&!sand.top[k+N+1]&&!sand.top[k-1]&&!sand.top[k-N]&&!sand.top[k-N-1]&&!sand.top[k-N+1]&&!sand.top[k+N-1])continue
-  const i=k*4,h=surfaceLevel(k)
-  const near=surfaceLevel(k+1)+surfaceLevel(k-1)+surfaceLevel(k+N)+surfaceLevel(k-N)
-  skin[i]=(k%N-M)/S;skin[i+1]=(h*.6+near*.1)/S;skin[i+2]=(Math.floor(k/N)-M)/S
-  skin[i+3]=1+Math.max(-.23,Math.min(.15,(surfaceLevel(k+2)-surfaceLevel(k-2))*.053+(surfaceLevel(k+N*2)-surfaceLevel(k-N*2))*.023))
-  if(h||sand.top[k+1]||sand.top[k+N]||sand.top[k+N+1]){
+ if(meshRevision===sand.revision)return
+ const {top,minX,maxX}=sand
+ let rebuild=!tessellation,first=N*N,last=0
+ for(let z=1;z<N-1;z++){
+  let lo=N,hi=-1
+  for(let j=Math.max(0,z-2);j<=Math.min(N-1,z+2);j++){
+   lo=Math.min(lo,minX[j]);hi=Math.max(hi,maxX[j])
+  }
+  if(hi<lo)continue
+  const start=z*N+Math.max(1,lo-2),end=z*N+Math.min(N-2,hi+2)
+  first=Math.min(first,start);last=Math.max(last,end+1)
+  for(let k=start;k<=end;k++){
+   const on=top[k]||top[k+1]||top[k+N]||top[k+N+1]?1:0
+   if(on!==covered[k]){covered[k]=on;rebuild=true}
+   if(!on&&!top[k-1]&&!top[k-N]&&!top[k-N-1]&&!top[k-N+1]&&!top[k+N-1])continue
+   const i=k*4,h=surfaceLevel(k)
+   const near=surfaceLevel(k+1)+surfaceLevel(k-1)+surfaceLevel(k+N)+surfaceLevel(k-N)
+   skin[i]=(k%N-M)/S;skin[i+1]=(h*.6+near*.1)/S;skin[i+2]=(z-M)/S
+   skin[i+3]=1+Math.max(-.23,Math.min(.15,(surfaceLevel(k+2)-surfaceLevel(k-2))*.053+(surfaceLevel(k+N*2)-surfaceLevel(k-N*2))*.023))
+  }
+ }
+ minX.fill(N);maxX.fill(-1)
+ if(!tessellation){
+  tessellation=gl.createBuffer()
+  gl.bufferData(gl.ARRAY_BUFFER,skin,gl.DYNAMIC_DRAW)
+ }else if(last>first)gl.bufferSubData(gl.ARRAY_BUFFER,first*16,skin,first*4,(last-first)*4)
+ if(rebuild){
+  triangleCount=0
+  for(let k=N+1;k<N*N-N-1;k++)if(covered[k]){
    triangles[triangleCount++]=k;triangles[triangleCount++]=k+1;triangles[triangleCount++]=k+N
    triangles[triangleCount++]=k+1;triangles[triangleCount++]=k+N;triangles[triangleCount++]=k+N+1
   }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,tessellation)
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,triangles.subarray(0,triangleCount),gl.DYNAMIC_DRAW)
  }
- tessellation??=gl.createBuffer()
- gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,tessellation)
- gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,triangles.subarray(0,triangleCount),gl.DYNAMIC_DRAW)
- gl.bufferData(gl.ARRAY_BUFFER,skin,gl.DYNAMIC_DRAW)
+ meshRevision=sand.revision
 }
 
 // Rebase old 211-wide saves around the same world origin.
@@ -3177,7 +3219,7 @@ function vacuumTick(first=false){
  if(!n)return stopVacuum()
  if(first)state.clicks++
  lastManual=k;rigUntil=performance.now()+220
- changed();draw(true)
+ changed()
  if(!roomToDig()){toast(loadHint());return stopVacuum()}
  vacuumTimer=setTimeout(vacuumTick,100)
 }
@@ -3560,7 +3602,6 @@ function dig(x,y,auto=false){
  if(!atCamp()){toast('모래에서 5 m 이내로 다가가세요');return}
  if(!roomToDig()){toast(loadHint());return}
  if(vacuumEquipped()){startVacuum(vacuumPointer);if(vacuumPointer===null)stopVacuum();return}
- if(dirty)surface()
  let i=pick(x,y,auto)
  if(auto){
   // A low heap beside the player may be behind the camera or below its centre.
@@ -4455,7 +4496,7 @@ function moveFrame(t){
  pumpTick(Math.min(.2,elapsed))
  if(advanceMotion(elapsed)){
   if(view)cameraFrame()
-  draw(true);walkUI()
+  dirty=true;walkUI()
  }
 }
 function advanceMotion(elapsed){
@@ -5889,7 +5930,7 @@ function stationTick(t){
   running=true;advanceStation(f,dt)
   if(state.won)return
  }
- if(running&&t-stationDraw>65){stationDraw=t;draw(true)}
+ if(running&&t-stationDraw>65){stationDraw=t;dirty=true}
 }
 function advanceStation(f,dt){
  f.elapsed+=dt
@@ -6676,20 +6717,20 @@ let freightTime=0,lastFreightDraw=0,lastFreightSave=0
 function freightTick(t){
  if(state.won||state.lost||building||document.hidden){freightTime=t;return}
  if(gl&&t-lastFreightDraw>40&&(state.metalRuns?.length||state.lanes.some(l=>l.active&&(!l.jam&&!l.dry||pending(l)))||dispatchers().some(o=>o.active!==false&&pending(o.line)))){
-  lastFreightDraw=t;draw(true)
+  lastFreightDraw=t;dirty=true
  }
  const period=beltPeriod()
  if(t-freightTime<period)return
  freightTime=t-(t-freightTime)%period
- let dirty=stepMetalRuns()
+ let freightChanged=stepMetalRuns()
  for(const lane of state.lanes){
-  if(lane.active&&!lane.line&&saleStep(lane))dirty=true
+  if(lane.active&&!lane.line&&saleStep(lane))freightChanged=true
   if(state.won||state.lost)return
  }
  for(const o of dispatchers()){
   if(o.active===false)continue
   const l=o.line,bins=l.road,end=bins.at(-1),plant=stationFor(l),port=portFor(l)
-  if(l.detector&&scanFreight(o))dirty=true
+  if(l.detector&&scanFreight(o))freightChanged=true
   const hub=hubFor(l)
   const rawOK=hub|| (port?port.line.target!=='shop'||port.sellRaw&&o.sellRaw:o.sellRaw)
   if(port&&port.line.target==='shop'){
@@ -6701,7 +6742,7 @@ function freightTick(t){
    else if(end.screened||(o.hub?end.rawOK:o.sellRaw))settleBelt(end,l)
    else transfer(end,o.bank)
    if(state.lost)return
-   dirty=true
+   freightChanged=true
   }
   for(let i=bins.length-1;i>=0;i--){
    const clean=isPlant(o)?o.output:o.sifted
@@ -6714,11 +6755,11 @@ function freightTick(t){
    bins[i].rawOK=i?src.rawOK:!!o.sellRaw
    bins[i].screened=i?src.screened:src===clean
    transfer(src,bins[i],i?src.g:Math.min(src.g,isMiner(o)?Math.max(5,amount(o)):isPlant(o)?stationLimit():feederLimit(o)))
-   dirty=true
+   freightChanged=true
   }
  }
- if(hubs().length&&advanceHubs())dirty=true
- if(dirty){
+ if(hubs().length&&advanceHubs())freightChanged=true
+ if(freightChanged){
   changed();lineUI()
   if(t-lastFreightSave>=1500){lastFreightSave=t;save()}
  }
@@ -7872,7 +7913,6 @@ function dropSite(id,x,y,options=sites(id)){
  if(!best&&id===1){
   const [u,v]=worldPoint(counter)
   if(Math.hypot(x-u,y-v+22)<48)return options.find(o=>o.kind==='sale'&&o.l===state.lanes[laneNo])||options.find(o=>o.kind==='sale')
-  if(dirty)surface()
   const i=pick(x,y)
   if(i>=0){
    const k=Math.floor(i/HMAX)
@@ -8138,7 +8178,7 @@ function initTouch(){
    releaseFollow()
    if(inCab())look=Math.max(-1.5,Math.min(1.5,look-dx*.008))
    else heading-=dx*.008
-   tilt=Math.max(-.45,Math.min(.64,tilt+dy*.005));cameraFrame();draw(true);walkUI()
+   tilt=Math.max(-.45,Math.min(.64,tilt+dy*.005));cameraFrame();dirty=true;walkUI()
   }else{az-=dx*.009;el=Math.max(.14,Math.min(1.32,el+dy*.005));resize()}
  }
  for(const type of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture'])field.addEventListener(type,gesture,{capture:true,passive:false})
@@ -8163,7 +8203,7 @@ const qualityModes=[
  ['균형','모래의 명암을 살리고 가까운 입자 묘사를 줄입니다.',1,1600000],
  ['고화질','기존 해상도와 세밀한 모래 질감을 유지합니다.',1.5,Infinity]
 ]
-let quality=2
+let quality=matchMedia('(pointer:coarse)').matches?1:2
 try{
  const saved=localStorage.getItem('yard.quality')
  if(['0','1','2'].includes(saved))quality=Number(saved)
@@ -8318,7 +8358,7 @@ field.onpointerdown=e=>{if(building){startSitePointer(e);return}
  if(!rotate&&e.button===0)dig(dragX,dragY)
 }
 field.onpointermove=e=>{if(building){dragSitePointer(e);return}
- if(mode==='scan'&&!rotate)detect(e.clientX,e.clientY);if(!rotate)return; if(view){releaseFollow();if(inCab())look=Math.max(-1.5,Math.min(1.5,look-(e.clientX-dragX)*.007));else heading-=(e.clientX-dragX)*.007;tilt=Math.max(-.45,Math.min(.64,tilt+(e.clientY-dragY)*.005));dragX=e.clientX;dragY=e.clientY;cameraFrame();draw(true);walkUI();return}
+ if(mode==='scan'&&!rotate)detect(e.clientX,e.clientY);if(!rotate)return; if(view){releaseFollow();if(inCab())look=Math.max(-1.5,Math.min(1.5,look-(e.clientX-dragX)*.007));else heading-=(e.clientX-dragX)*.007;tilt=Math.max(-.45,Math.min(.64,tilt+(e.clientY-dragY)*.005));dragX=e.clientX;dragY=e.clientY;cameraFrame();dirty=true;walkUI();return}
  az-=(e.clientX-dragX)*.009;el=Math.max(.14,Math.min(1.32,el+(e.clientY-dragY)*.005))
  dragX=e.clientX;dragY=e.clientY;resize()
 }
@@ -8335,7 +8375,7 @@ function frame(t){
   dt-=22
   const oldSlides=sand.slides;if(sand.step()|settleSplit()){yardSound.collapse(sand.slides-oldSlides);dirty=true;if(!sand.queue.length)schedule()}
  }
- if(dirty){draw();dirty=false}else if(t<rigUntil)draw(true)
+ if((dirty||t<rigUntil)&&(quality!==0||t-lastScene>=31)){draw(true);lastScene=t;dirty=false}
  requestAnimationFrame(frame)
 }
 business();initWalk();initTouch();initVacuum();window.onresize=resize;resize();ui();if(needsPile)choosePile();else firstSale.init();requestAnimationFrame(frame);if(state.lost)gameOver(state.lost==='컨베이어 벨트');else if(state.won||state.found[10])ending()</script></body></html>
